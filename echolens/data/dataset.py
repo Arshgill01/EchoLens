@@ -90,24 +90,36 @@ class EchoDataset(Dataset):
         filename = self.filenames[idx]
         ef = self.ef_values[idx]
 
-        # Ensure .avi extension
-        if not filename.endswith(".avi"):
-            filename = filename + ".avi"
-
-        video_path = os.path.join(self.videos_dir, filename)
+        # Strip any existing extension, then search for available format
+        base = os.path.splitext(filename)[0]
+        video_path = self._resolve_video_path(base)
         video = self._load_video(video_path)
 
         # Apply transforms (subsample, resize, augment, normalize, to tensor)
         video = self.transform(video)
 
-        return video, torch.tensor(ef, dtype=torch.float32), filename
+        return video, torch.tensor(ef, dtype=torch.float32), os.path.basename(video_path)
+
+    def _resolve_video_path(self, base_name: str) -> str:
+        """
+        Find the video file for a given base name, checking all supported extensions.
+        Kaggle uses .mp4, Stanford original uses .avi — we handle both.
+        """
+        for ext in config.VIDEO_EXTENSIONS:
+            path = os.path.join(self.videos_dir, base_name + ext)
+            if os.path.exists(path):
+                return path
+        raise FileNotFoundError(
+            f"No video found for '{base_name}' in {self.videos_dir}. "
+            f"Checked extensions: {config.VIDEO_EXTENSIONS}"
+        )
 
     def _load_video(self, path: str) -> np.ndarray:
         """
-        Load an AVI video file into a numpy array.
+        Load a video file (AVI or MP4) into a numpy array.
 
         Args:
-            path: Path to .avi video file
+            path: Path to video file (.avi or .mp4)
 
         Returns:
             video: np.ndarray of shape (T, H, W, C) with dtype float32 in [0, 1]
