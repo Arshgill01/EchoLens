@@ -11,7 +11,7 @@ from pathlib import Path
 # Paths
 # ──────────────────────────────────────────────
 PROJECT_ROOT = Path(__file__).parent.resolve()
-DATA_DIR = PROJECT_ROOT / "data" / "echonet-dynamic"
+DATA_DIR = PROJECT_ROOT / "data" / "EchoNet-Dynamic"
 OUTPUT_DIR = PROJECT_ROOT / "outputs"
 CHECKPOINT_DIR = OUTPUT_DIR / "checkpoints"
 PLOTS_DIR = OUTPUT_DIR / "plots"
@@ -34,6 +34,7 @@ VIDEOS_SUBDIR = DATA_DIR / "Videos"
 # ──────────────────────────────────────────────
 NUM_FRAMES = 32          # Number of frames to sample per video clip
 FRAME_SIZE = 112         # Spatial resolution (H and W)
+VIDEO_EXTENSIONS = [".avi", ".mp4"]  # Kaggle version uses MP4
 FPS_OUTPUT = 15          # FPS for generated overlay videos
 
 # ──────────────────────────────────────────────
@@ -47,11 +48,11 @@ NUM_CLASSES_HF = 1       # Binary: heart failure yes/no
 # ──────────────────────────────────────────────
 # Training Hyperparameters
 # ──────────────────────────────────────────────
-BATCH_SIZE = 8           # Effective batch = BATCH_SIZE * GRAD_ACCUM_STEPS
-GRAD_ACCUM_STEPS = 4     # Gradient accumulation for larger effective batch
+BATCH_SIZE = 4           # Reduced for Colab T4 (16GB VRAM)
+GRAD_ACCUM_STEPS = 8     # Effective batch = 4 * 8 = 32
 LEARNING_RATE = 1e-4
 WEIGHT_DECAY = 1e-4
-EPOCHS = 45
+EPOCHS = 30              # Reduced for Colab session limits
 WARMUP_EPOCHS = 3
 EARLY_STOP_PATIENCE = 10
 
