@@ -1,0 +1,54 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+*.egg-info/
+dist/
+build/
+*.egg
+
+# Virtual Environment
+venv/
+.venv/
+env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Data (too large for git)
+data/
+*.avi
+*.mp4
+*.mkv
+
+# Model weights
+outputs/checkpoints/*.pt
+outputs/checkpoints/*.pth
+*.ckpt
+
+# Generated outputs
+outputs/videos/
+outputs/plots/
+outputs/feedback.json
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Streamlit
+.streamlit/secrets.toml
+
+# TensorBoard
+runs/
+
+# Misc
+*.log
+.env
