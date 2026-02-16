@@ -24,7 +24,7 @@ env/
 .ipynb_checkpoints/
 
 # Data (too large for git)
-data/
+/data/
 *.avi
 *.mp4
 *.mkv
