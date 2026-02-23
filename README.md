@@ -1,146 +1,203 @@
-# 🫀 EchoLens — AI-Powered Cardiac Function Analysis
+# EchoLens
 
-> **Real-time Spatiotemporal Analysis & Interpretability for Echocardiograms**
+**AI-Powered Cardiac Function Analysis — Real-time Spatiotemporal Interpretability for Echocardiograms**
 
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![PyTorch](https://img.shields.io/badge/PyTorch-2.0+-ee4c2c.svg)](https://pytorch.org/)
 [![Streamlit](https://img.shields.io/badge/Streamlit-1.30+-ff4b4b.svg)](https://streamlit.io/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Arshgill01/EchoLens/blob/master/notebooks/EchoLens_Full_Pipeline.ipynb)
 
 ---
 
-## 🎯 What is EchoLens?
+## Overview
 
-**EchoLens** is an AI-powered echocardiogram assistant that analyzes ultrasound videos of beating hearts to:
+EchoLens is a deep learning system that analyzes echocardiogram videos to quantify cardiac function and detect heart failure. It provides clinicians with interpretable, real-time visual explanations of its predictions.
 
-1. **🫀 Quantify**: Automatically calculate **Ejection Fraction (EF)** — how efficiently the heart pumps blood
-2. **🔍 Detect**: Flag potential **Heart Failure** or cardiomyopathy from video
-3. **🔥 Visualize**: Use **Spatiotemporal Grad-CAM** to overlay heatmaps on the moving video, showing exactly which heart walls are struggling
-4. **👨‍⚕️ Learn**: A **Doctor-in-the-Loop** feedback system where clinicians can correct predictions, enabling continuous improvement
+**Core capabilities:**
+
+- **Ejection Fraction Estimation** — Predicts EF from raw ultrasound video using spatiotemporal convolutions
+- **Heart Failure Detection** — Binary classification of reduced cardiac function (EF < 50%)
+- **Spatiotemporal Grad-CAM** — Per-frame heatmap overlays showing which cardiac wall segments drive the prediction
+- **Clinical Interpretation** — Automated anatomical region analysis with natural language explanations
+- **Doctor-in-the-Loop** — Feedback system where clinicians can correct predictions, enabling continuous improvement
 
 ---
 
-## ⚡ Quick Start
+## Architecture
+
+```
+Input: Echocardiogram Video (.avi / .mp4)
+  |
+  +-- Temporal Subsampling (32 frames)
+  +-- Spatial Resize (112 x 112)
+  +-- Normalization (Kinetics-400 stats)
+  |
+  v
+R(2+1)D-18 Backbone (pretrained on Kinetics-400)
+  |
+  +-- EF Regression Head ---------> Ejection Fraction (%)
+  +-- HF Classification Head -----> Heart Failure Risk (binary)
+  |
+  +-- Video Grad-CAM (layer4) ----> Per-frame Heatmaps
+        |
+        +-- Anatomical Region Analysis (4-quadrant)
+        +-- Natural Language Explanation
+```
+
+The model uses **R(2+1)D-18**, which decomposes 3D convolutions into separate spatial (2D) and temporal (1D) components. This captures both structural anatomy and cardiac motion dynamics while remaining computationally efficient for real-time inference.
+
+A fallback architecture (**EfficientNet-B0 + Bidirectional GRU**) is included for resource-constrained environments.
+
+---
+
+## Quick Start
 
 ### Prerequisites
+
 - Python 3.9+
 - GPU recommended (CUDA or Apple MPS)
 
 ### Installation
 
 ```bash
-# Clone the repository
-git clone https://github.com/YOUR_USERNAME/byte2beat.git
-cd byte2beat
+git clone https://github.com/Arshgill01/EchoLens.git
+cd EchoLens
 
-# Create virtual environment
 python -m venv venv
-source venv/bin/activate  # On Windows: venv\Scripts\activate
+source venv/bin/activate  # Windows: venv\Scripts\activate
 
-# Install dependencies
 pip install -r requirements.txt
 ```
 
-### Download Dataset
+### Dataset
 
-EchoLens uses [EchoNet-Dynamic](https://echonet.github.io/dynamic/) (Stanford), containing 10,030 labeled echocardiogram videos.
+EchoLens uses [EchoNet-Dynamic](https://echonet.github.io/dynamic/) (Stanford University) — 10,030 labeled apical-4-chamber echocardiography videos.
 
-1. Request access at [Stanford AIMI](https://stanfordaimi.azurewebsites.net/datasets/834e1cd1-92f7-4268-9daa-d359198b310a)
-2. Download and extract to `data/echonet-dynamic/`
+Download from [Kaggle](https://www.kaggle.com/datasets/echonet/echonet-dynamic) and place in:
 
-### Train the Model
+```
+data/EchoNet-Dynamic/
+  +-- Videos/           # .mp4 video files
+  +-- FileList.csv
+  +-- VolumeTracings.csv
+```
+
+### Training
 
 ```bash
 # Sanity check (overfit on 10 samples)
 python -m echolens.train --subset 10 --epochs 50
 
 # Full training
-python -m echolens.train --model r2plus1d --epochs 45 --batch_size 8
+python -m echolens.train --model r2plus1d --epochs 30 --batch_size 4
 ```
 
-### Run the Dashboard
+### Evaluation
+
+```bash
+python -m echolens.evaluate
+```
+
+Generates scatter plot, Bland-Altman plot, ROC curve, and confusion matrix in `outputs/plots/`.
+
+### Dashboard
 
 ```bash
 streamlit run app.py
 ```
 
----
+### Colab Notebook
 
-## 🧠 Architecture
+For GPU-accelerated training, open the full pipeline notebook directly in Google Colab:
 
-```
-Input: Echocardiogram Video (.avi/.mp4)
-  │
-  ├─ Temporal Subsampling (32 frames)
-  ├─ Spatial Resize (112×112)
-  ├─ Normalization (ImageNet stats)
-  │
-  ▼
-R(2+1)D-18 Backbone (Kinetics-400 pretrained)
-  │
-  ├─ Spatiotemporal Feature Extraction
-  │   └─ Decomposes 3D conv → 2D spatial + 1D temporal
-  │
-  ├─ EF Regression Head ──────► Ejection Fraction (%)
-  ├─ HF Classification Head ──► Heart Failure Risk
-  │
-  └─ Video Grad-CAM ──────────► Per-frame Heatmaps
-      │
-      ├─ Anatomical Region Analysis (4-quadrant)
-      └─ Natural Language Explanation
-```
+[![Open In Colab](https://colab.research.google.com/assets/colab-badge.svg)](https://colab.research.google.com/github/Arshgill01/EchoLens/blob/master/notebooks/EchoLens_Full_Pipeline.ipynb)
 
 ---
 
-## 📊 Results
+## Project Structure
+
+```
+EchoLens/
+├── app.py                        # Streamlit dashboard
+├── config.py                     # Centralized configuration
+├── requirements.txt              # Dependencies
+│
+├── echolens/                     # Core library
+│   ├── data/
+│   │   ├── dataset.py            # EchoDataset (AVI/MP4 auto-detect)
+│   │   └── transforms.py         # Video augmentations
+│   ├── models/
+│   │   ├── r2plus1d.py           # R(2+1)D-18 dual-head model
+│   │   └── cnn_rnn.py            # EfficientNet + GRU fallback
+│   ├── interpretability/
+│   │   ├── gradcam.py            # Video Grad-CAM engine
+│   │   ├── overlay.py            # Heatmap blending + video writer
+│   │   └── region_analysis.py    # Anatomical region interpretation
+│   ├── utils/
+│   │   └── metrics.py            # MAE, RMSE, R-squared, AUROC, F1
+│   ├── train.py                  # Training script (AMP, early stopping)
+│   ├── evaluate.py               # Test evaluation + clinical plots
+│   └── inference.py              # Single-video inference pipeline
+│
+├── notebooks/
+│   └── EchoLens_Full_Pipeline.ipynb  # Reproducible Colab notebook
+│
+├── outputs/                      # Generated artifacts
+│   ├── checkpoints/              # Model weights
+│   ├── plots/                    # Evaluation figures
+│   └── videos/                   # Grad-CAM overlays
+│
+└── report/                       # Technical report
+```
+
+---
+
+## Results
 
 | Metric | Value |
 |--------|-------|
-| MAE | X.XX% |
-| RMSE | X.XX% |
-| R² | 0.XXX |
-| AUROC (HF) | 0.XXX |
+| MAE    | — |
+| RMSE   | — |
+| R²     | — |
+| AUROC (HF Detection) | — |
 
-*Results will be updated after training.*
-
----
-
-## 📂 Project Structure
-
-```
-byte2beat/
-├── app.py                   # Streamlit dashboard
-├── config.py                # Centralized configuration
-├── requirements.txt         # Dependencies
-├── echolens/
-│   ├── data/                # Dataset & transforms
-│   ├── models/              # R(2+1)D & CNN-GRU
-│   ├── interpretability/    # Grad-CAM, overlays, region analysis
-│   ├── utils/               # Metrics
-│   ├── train.py             # Training script
-│   ├── evaluate.py          # Evaluation & plots
-│   └── inference.py         # Single-video pipeline
-├── notebooks/               # Jupyter notebooks
-├── outputs/                 # Checkpoints, plots, videos
-└── report/                  # Technical report
-```
+*Results will be populated after training.*
 
 ---
 
-## 🏆 Hackathon
+## Key Design Decisions
 
-**Byte 2 Beat Hackathon** — Cardiovascular Disease AI Challenge
-
-- **Team:** EchoLens
-- **Goal:** 1st Place ($1,500 + ISEF Qualification)
-- **Deadline:** March 1, 2026
+| Decision | Rationale |
+|----------|-----------|
+| R(2+1)D over 3D ResNet | Separates spatial and temporal convolutions — cheaper to train, comparable accuracy |
+| 32-frame clips at 112x112 | Matches EchoNet-Dynamic native resolution; 32 frames captures a full cardiac cycle |
+| Dual-head (regression + classification) | Clinicians need both continuous EF and categorical risk assessment |
+| Grad-CAM over SHAP/LIME | Produces spatiotemporal heatmaps on video — far more intuitive for cardiac imaging |
+| 4-quadrant region analysis | Simplified AHA 17-segment model; clinically plausible for a hackathon prototype |
 
 ---
 
-## 📜 License
+## References
+
+- Ouyang, D. et al. (2020). Video-based AI for beat-to-beat assessment of cardiac function. *Nature*, 580(7802), 252–256.
+- Tran, D. et al. (2018). A Closer Look at Spatiotemporal Convolutions for Action Recognition. *CVPR*.
+- EchoNet-Dynamic Dataset: https://echonet.github.io/dynamic/
+
+---
+
+## Hackathon
+
+**Byte 2 Beat** — Cardiovascular Disease AI Challenge  
+**Deadline:** March 1, 2026
+
+---
+
+## Disclaimer
+
+EchoLens is a research prototype developed for an academic hackathon. It is **not** a certified medical device and must **not** be used for clinical decision-making without proper validation and regulatory approval.
+
+---
+
+## License
 
 MIT License. See [LICENSE](LICENSE) for details.
-
-## ⚠️ Disclaimer
-
-EchoLens is a research prototype. It is **not** a certified medical device and should **never** be used for clinical decision-making without proper validation and regulatory approval.
