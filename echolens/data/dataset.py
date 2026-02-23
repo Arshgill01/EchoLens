@@ -191,7 +191,7 @@ def get_dataloaders(
             batch_size=batch_size,
             shuffle=(split == "train"),
             num_workers=num_workers,
-            pin_memory=True,
+            pin_memory=config.PIN_MEMORY,
             drop_last=(split == "train"),
         )
     return loaders

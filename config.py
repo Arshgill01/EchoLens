@@ -98,3 +98,4 @@ MAX_UPLOAD_SIZE_MB = 200
 import torch
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")
 NUM_WORKERS = min(4, os.cpu_count() or 1)
+PIN_MEMORY = DEVICE.type == "cuda"  # MPS doesn't support pinned memory
