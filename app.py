@@ -251,14 +251,16 @@ def main():
         )
 
         # Show architecture info even without a model
-        with st.expander("🏗️ Model Architecture"):
+        with st.expander("Model Architecture"):
             st.markdown("""
-            **EchoLens** uses a **R(2+1)D-18** spatiotemporal convolutional network:
+            **EchoLens** uses an enhanced **R(2+1)D-18** spatiotemporal network:
 
-            1. **Input**: 32-frame video clips at 112×112 resolution
+            1. **Input**: 32-frame video clips at 112x112 resolution
             2. **Backbone**: R(2+1)D-18 pretrained on Kinetics-400
-            3. **Heads**: EF Regression + Heart Failure Classification
-            4. **Interpretability**: Video Grad-CAM with anatomical region analysis
+            3. **Temporal Attention**: Learned cardiac phase importance
+            4. **Multi-Output Heads**: EF + ESV + EDV Regression, HF Classification
+            5. **Uncertainty**: MC Dropout (20 samples, 95% CI)
+            6. **Interpretability**: Video Grad-CAM with anatomical region analysis
             """)
         return
 
@@ -345,20 +347,47 @@ def main():
 
     # ── Results Display ──
 
-    # 1) Main Metrics
+    # 1) Main Metrics — 5 cards
     severity_class = f"severity-{result['severity'].lower()}"
-    col1, col2, col3 = st.columns(3)
+    ef_ci_text = (
+        f"{result.get('ef_ci_low', result['ef']):.1f} – {result.get('ef_ci_high', result['ef']):.1f}%"
+        if result.get('ef_std', 0) > 0 else "N/A"
+    )
 
-    with col1:
+    c1, c2, c3, c4, c5 = st.columns(5)
+
+    with c1:
         st.markdown(f"""
         <div class="metric-card">
             <div class="metric-label">Ejection Fraction</div>
             <div class="metric-value {severity_class}">{result['ef']:.1f}%</div>
-            <div class="metric-label">Predicted by AI</div>
+            <div class="metric-label">95% CI: {ef_ci_text}</div>
         </div>
         """, unsafe_allow_html=True)
 
-    with col2:
+    with c2:
+        esv_text = f"{result.get('esv', 0):.0f}"
+        esv_std_text = f"&plusmn; {result.get('esv_std', 0):.0f} mL" if result.get('esv_std', 0) > 0 else "mL"
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">End-Systolic Vol</div>
+            <div class="metric-value" style="color: #45B7D1;">{esv_text}</div>
+            <div class="metric-label">{esv_std_text}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c3:
+        edv_text = f"{result.get('edv', 0):.0f}"
+        edv_std_text = f"&plusmn; {result.get('edv_std', 0):.0f} mL" if result.get('edv_std', 0) > 0 else "mL"
+        st.markdown(f"""
+        <div class="metric-card">
+            <div class="metric-label">End-Diastolic Vol</div>
+            <div class="metric-value" style="color: #45B7D1;">{edv_text}</div>
+            <div class="metric-label">{edv_std_text}</div>
+        </div>
+        """, unsafe_allow_html=True)
+
+    with c4:
         st.markdown(f"""
         <div class="metric-card">
             <div class="metric-label">Clinical Assessment</div>
@@ -367,23 +396,38 @@ def main():
         </div>
         """, unsafe_allow_html=True)
 
-    with col3:
-        # Top activated region
-        top_region_idx = np.argmax(result['region_intensities'])
-        top_region = result['region_names'][top_region_idx]
-        top_intensity = result['region_intensities'][top_region_idx]
+    with c5:
+        conf = max(0, 100 - result.get('ef_std', 0) * 10)
+        conf_color = '#00D68F' if conf > 80 else '#FFAA00' if conf > 60 else '#FF3D71'
         st.markdown(f"""
         <div class="metric-card">
-            <div class="metric-label">Focus Region</div>
-            <div class="metric-value" style="font-size: 1.5rem; color: #4ECDC4;">{top_region}</div>
-            <div class="metric-label">Activation: {top_intensity:.2f}</div>
+            <div class="metric-label">Model Confidence</div>
+            <div class="metric-value" style="color: {conf_color};">{conf:.0f}%</div>
+            <div class="metric-label">&sigma; = {result.get('ef_std', 0):.2f}</div>
         </div>
         """, unsafe_allow_html=True)
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    # 2) Video Comparison
-    st.markdown('<div class="section-header">🎥 Video Analysis</div>', unsafe_allow_html=True)
+    # 2) Temporal Attention — Cardiac Phase Importance
+    if "temporal_weights" in result and result["temporal_weights"] is not None:
+        st.markdown('<div class="section-header">Cardiac Phase Timeline</div>', unsafe_allow_html=True)
+        tw = result["temporal_weights"]
+        tw_df = pd.DataFrame({
+            "Frame": range(len(tw)),
+            "Importance": tw,
+        })
+        st.area_chart(tw_df.set_index("Frame"), color="#FF6B35", height=200)
+        peak_frame = int(np.argmax(tw))
+        st.caption(
+            f"Peak attention at frame {peak_frame}/{len(tw)-1} "
+            f"(temporal attention weight: {tw[peak_frame]:.3f}). "
+            "Peaks indicate the cardiac phases most relevant to the EF prediction "
+            "(typically end-systole or end-diastole)."
+        )
+
+    # 3) Video Comparison
+    st.markdown('<div class="section-header">Video Analysis</div>', unsafe_allow_html=True)
 
     vid_col1, vid_col2 = st.columns(2)
 
@@ -398,8 +442,8 @@ def main():
         else:
             st.info("Overlay video generation is disabled or failed.")
 
-    # 3) Regional Analysis
-    st.markdown('<div class="section-header">📊 Regional Wall Motion Analysis</div>', unsafe_allow_html=True)
+    # 4) Regional Analysis
+    st.markdown('<div class="section-header">Regional Wall Motion Analysis</div>', unsafe_allow_html=True)
 
     chart_col, explain_col = st.columns([1, 1])
 
@@ -411,10 +455,23 @@ def main():
         st.bar_chart(chart_data.set_index("Region"), color="#4ECDC4", height=300)
 
     with explain_col:
+        ci_note = ""
+        if result.get('ef_std', 0) > 0:
+            ci_note = (
+                f"<br><br><strong>Uncertainty Analysis:</strong> "
+                f"Prediction confidence interval [{result.get('ef_ci_low', 0):.1f}%, "
+                f"{result.get('ef_ci_high', 0):.1f}%] based on {20} MC Dropout samples. "
+            )
+            if result.get('ef_std', 0) > 5:
+                ci_note += "Wide interval suggests the model is less certain about this case."
+            else:
+                ci_note += "Narrow interval indicates high prediction reliability."
+
         st.markdown(f"""
         <div class="explanation-box">
-            <strong>🩺 Clinical Interpretation</strong><br><br>
+            <strong>Clinical Interpretation</strong><br><br>
             {result['explanation']}
+            {ci_note}
         </div>
         """, unsafe_allow_html=True)
 

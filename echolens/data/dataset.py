@@ -86,9 +86,15 @@ class EchoDataset(Dataset):
     def __len__(self) -> int:
         return len(self.filenames)
 
-    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, float, str]:
+    def __getitem__(self, idx: int) -> Tuple[torch.Tensor, dict, str]:
         filename = self.filenames[idx]
-        ef = self.ef_values[idx]
+
+        # Build labels dict
+        labels = {
+            "ef":  torch.tensor(self.ef_values[idx], dtype=torch.float32),
+            "esv": torch.tensor(self.esv_values[idx] if self.esv_values else 0.0, dtype=torch.float32),
+            "edv": torch.tensor(self.edv_values[idx] if self.edv_values else 0.0, dtype=torch.float32),
+        }
 
         # Strip any existing extension, then search for available format
         base = os.path.splitext(filename)[0]
@@ -98,7 +104,7 @@ class EchoDataset(Dataset):
         # Apply transforms (subsample, resize, augment, normalize, to tensor)
         video = self.transform(video)
 
-        return video, torch.tensor(ef, dtype=torch.float32), os.path.basename(video_path)
+        return video, labels, os.path.basename(video_path)
 
     def _resolve_video_path(self, base_name: str) -> str:
         """

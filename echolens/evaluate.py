@@ -53,12 +53,12 @@ def run_inference(model, dataloader, device):
     all_pred = []
     all_filenames = []
 
-    for videos, ef_labels, filenames in tqdm(dataloader, desc="Evaluating"):
+    for videos, labels, filenames in tqdm(dataloader, desc="Evaluating"):
         videos = videos.to(device)
         with autocast(enabled=config.USE_AMP and device.type == "cuda"):
             output = model(videos)
 
-        all_true.extend(ef_labels.numpy().tolist())
+        all_true.extend(labels["ef"].numpy().tolist())
         all_pred.extend(output["ef"].cpu().numpy().flatten().tolist())
         all_filenames.extend(filenames)
 

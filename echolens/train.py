@@ -1,17 +1,18 @@
 """
 EchoLens — Training Script
 ============================
-Full training pipeline for ejection fraction prediction with:
-- Multi-task loss (EF regression + HF classification)
-- AdamW optimizer with Cosine Annealing + warmup
+Multi-output training pipeline with:
+- Multi-task loss (EF + ESV + EDV regression + HF classification)
+- Temporal attention (learned cardiac phase importance)
+- AdamW optimizer with Cosine Annealing
 - Mixed precision (AMP) training
 - Gradient accumulation
 - Early stopping + best model checkpointing
-- TensorBoard / CSV logging
+- CSV logging
 
 Usage:
     python -m echolens.train
-    python -m echolens.train --model r2plus1d --epochs 45 --batch_size 8
+    python -m echolens.train --model r2plus1d --epochs 30 --batch_size 4
     python -m echolens.train --subset 10 --epochs 50   # Sanity check: overfit
 """
 
@@ -74,50 +75,55 @@ class EarlyStoppingTracker:
 def train_one_epoch(
     model, dataloader, optimizer, scaler, device, use_amp, grad_accum_steps,
 ):
-    """Train for one epoch."""
+    """Train for one epoch with multi-output losses."""
     model.train()
     total_loss = 0.0
     total_ef_loss = 0.0
+    total_vol_loss = 0.0
     total_hf_loss = 0.0
     num_batches = 0
 
-    ef_criterion = nn.MSELoss()
-    hf_criterion = nn.BCEWithLogitsLoss()
+    mse = nn.MSELoss()
+    bce = nn.BCEWithLogitsLoss()
 
     optimizer.zero_grad()
 
     pbar = tqdm(dataloader, desc="Training", leave=False)
-    for batch_idx, (videos, ef_labels, _) in enumerate(pbar):
+    for batch_idx, (videos, labels, _) in enumerate(pbar):
         videos = videos.to(device)
-        ef_labels = ef_labels.to(device).unsqueeze(1)  # (B, 1)
+        ef_labels = labels["ef"].to(device).unsqueeze(1)   # (B, 1)
+        esv_labels = labels["esv"].to(device).unsqueeze(1)  # (B, 1)
+        edv_labels = labels["edv"].to(device).unsqueeze(1)  # (B, 1)
 
-        # Create HF labels from EF threshold
-        hf_labels = (ef_labels < config.EF_THRESHOLDS["mild"]).float()  # EF < 50 → HF
+        # HF labels from EF threshold
+        hf_labels = (ef_labels < config.EF_THRESHOLDS["mild"]).float()
 
         with autocast(enabled=use_amp):
             output = model(videos)
 
-            # EF regression loss
-            loss_ef = ef_criterion(output["ef"], ef_labels)
+            # Multi-output regression losses
+            loss_ef = mse(output["ef"], ef_labels)
+            loss_vol = torch.tensor(0.0, device=device)
+            if "esv" in output and "edv" in output:
+                loss_esv = mse(output["esv"], esv_labels)
+                loss_edv = mse(output["edv"], edv_labels)
+                loss_vol = 0.01 * (loss_esv + loss_edv)  # Scale down — volumes are larger
 
-            # HF classification loss (if model supports it)
+            # HF classification loss
             loss_hf = torch.tensor(0.0, device=device)
             if "hf" in output:
-                loss_hf = hf_criterion(output["hf"], hf_labels)
+                loss_hf = bce(output["hf"], hf_labels)
 
             # Combined loss
             loss = (
                 config.LOSS_WEIGHT_EF * loss_ef
+                + loss_vol
                 + config.LOSS_WEIGHT_HF * loss_hf
             )
-
-            # Scale for gradient accumulation
             loss = loss / grad_accum_steps
 
-        # Backward pass
         scaler.scale(loss).backward()
 
-        # Optimizer step every grad_accum_steps
         if (batch_idx + 1) % grad_accum_steps == 0:
             scaler.step(optimizer)
             scaler.update()
@@ -125,12 +131,13 @@ def train_one_epoch(
 
         total_loss += loss.item() * grad_accum_steps
         total_ef_loss += loss_ef.item()
+        total_vol_loss += loss_vol.item()
         total_hf_loss += loss_hf.item()
         num_batches += 1
 
         pbar.set_postfix({
             "loss": f"{total_loss / num_batches:.4f}",
-            "ef_loss": f"{total_ef_loss / num_batches:.4f}",
+            "ef": f"{total_ef_loss / num_batches:.4f}",
         })
 
     return {
@@ -152,9 +159,9 @@ def validate(model, dataloader, device, use_amp):
     num_batches = 0
 
     pbar = tqdm(dataloader, desc="Validation", leave=False)
-    for videos, ef_labels, _ in pbar:
+    for videos, labels, _ in pbar:
         videos = videos.to(device)
-        ef_labels = ef_labels.to(device).unsqueeze(1)
+        ef_labels = labels["ef"].to(device).unsqueeze(1)
 
         with autocast(enabled=use_amp):
             output = model(videos)

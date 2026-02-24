@@ -1,4 +1,4 @@
-"""Generate the EchoLens Colab training notebook."""
+"""Generate the EchoLens Colab training notebook (v2 — with enhancements)."""
 import json
 import os
 
@@ -24,18 +24,22 @@ def code(source):
 
 
 # ── 0. Title ──
-md("""# 🫀 EchoLens — AI-Powered Cardiac Function Analysis
+md("""# EchoLens — AI-Powered Cardiac Function Analysis
 
-> **Real-time Spatiotemporal Analysis & Interpretability for Echocardiograms**
-> Byte 2 Beat Hackathon 2026 | PyTorch + R(2+1)D-18
+> **Multi-Output Spatiotemporal Analysis with Uncertainty Quantification**
+> Byte 2 Beat Hackathon 2026 | PyTorch + Enhanced R(2+1)D-18
 
-**Pipeline:** Setup → EDA → Model → Train → Evaluate → Grad-CAM → Save
+**Novel Features:**
+- Temporal Attention (learned cardiac phase importance)
+- Multi-Output (EF + ESV + EDV regression)
+- MC Dropout Uncertainty (95% CI)
+- Spatiotemporal Grad-CAM
 
 **Runtime:** T4 GPU recommended (~2-3 hrs full training)""")
 
 
 # ── 1. Setup ──
-md("## 0. Environment Setup\n\n> ⚠️ Go to `Runtime → Change runtime type → T4 GPU`")
+md("## 0. Environment Setup\\n\\n> Go to `Runtime > Change runtime type > T4 GPU`")
 
 code("""import torch
 print(f"PyTorch: {torch.__version__}")
@@ -44,14 +48,14 @@ if torch.cuda.is_available():
     print(f"GPU: {torch.cuda.get_device_name(0)}")
     print(f"VRAM: {torch.cuda.get_device_properties(0).total_mem / 1e9:.1f} GB")
 else:
-    print("⚠️ No GPU! Go to Runtime → Change runtime type → T4 GPU")""")
+    print("WARNING: No GPU! Go to Runtime > Change runtime type > T4 GPU")""")
 
 md("### Install Dependencies & Clone Repo")
 
 code("""import os
 
-# Clone repo (update URL to yours)
-!git clone https://github.com/Arshgill01/EchoLens.git 2>/dev/null || echo "Already cloned"
+# Clone repo
+!git clone https://github.com/Arshgill01/EchoLens.git /content/byte2beat 2>/dev/null || echo "Already cloned"
 os.chdir('/content/byte2beat')
 
 !pip install -q torch torchvision torchaudio opencv-python-headless numpy pandas \\
@@ -59,7 +63,7 @@ os.chdir('/content/byte2beat')
 
 import sys
 sys.path.insert(0, '/content/byte2beat')
-print("✓ Ready")""")
+print("Ready")""")
 
 
 # ── 2. Dataset ──
@@ -78,7 +82,7 @@ if not os.path.exists('/root/.kaggle/kaggle.json'):
     !mkdir -p ~/.kaggle && mv kaggle.json ~/.kaggle/ && chmod 600 ~/.kaggle/kaggle.json
 
 !kaggle datasets download -d echonet/echonet-dynamic -p /content/data --unzip
-print("✓ Downloaded")""")
+print("Downloaded")""")
 
 code("""# OPTION B: Google Drive (uncomment if needed)
 # from google.colab import drive
@@ -101,7 +105,7 @@ for candidate in ['/content/byte2beat/data/EchoNet-Dynamic', '/content/data/Echo
                 break
     if DATA_DIR: break
 
-assert DATA_DIR, "❌ Dataset not found!"
+assert DATA_DIR, "Dataset not found!"
 
 target = '/content/byte2beat/data/EchoNet-Dynamic'
 os.makedirs(os.path.dirname(target), exist_ok=True)
@@ -110,8 +114,9 @@ if not os.path.exists(target) and DATA_DIR != target:
 
 fl = pd.read_csv(os.path.join(DATA_DIR, 'FileList.csv'))
 n_vid = len(os.listdir(os.path.join(DATA_DIR, 'Videos')))
-print(f"✓ {n_vid} videos | Splits: {fl['Split'].value_counts().to_dict()}")
-print(f"  EF: {fl['EF'].min():.1f}% — {fl['EF'].max():.1f}% (mean {fl['EF'].mean():.1f}%)")""")
+print(f"Dataset: {n_vid} videos | Splits: {fl['Split'].value_counts().to_dict()}")
+print(f"EF: {fl['EF'].min():.1f}% - {fl['EF'].max():.1f}% (mean {fl['EF'].mean():.1f}%)")
+print(f"ESV: mean {fl['ESV'].mean():.1f} mL | EDV: mean {fl['EDV'].mean():.1f} mL")""")
 
 
 # ── 3. EDA ──
@@ -120,7 +125,7 @@ md("## 1. Data Exploration")
 code("""import pandas as pd, matplotlib.pyplot as plt, numpy as np
 
 fl = pd.read_csv('/content/byte2beat/data/EchoNet-Dynamic/FileList.csv')
-fig, axes = plt.subplots(1, 3, figsize=(18, 5))
+fig, axes = plt.subplots(1, 4, figsize=(22, 5))
 
 axes[0].hist(fl['EF'], bins=50, color='#4ECDC4', edgecolor='#333', alpha=0.85)
 axes[0].axvline(50, color='#FF6B6B', linestyle='--', lw=2, label='HF Threshold')
@@ -130,8 +135,11 @@ sc = fl['Split'].value_counts()
 axes[1].bar(sc.index, sc.values, color=['#4ECDC4','#45B7D1','#FF6B6B'], edgecolor='#333')
 axes[1].set(ylabel='Count', title='Train/Val/Test Split')
 
-axes[2].hist(fl['NumberOfFrames'], bins=50, color='#45B7D1', edgecolor='#333', alpha=0.85)
-axes[2].set(xlabel='Frames', ylabel='Count', title='Video Length')
+axes[2].hist(fl['ESV'], bins=50, color='#45B7D1', edgecolor='#333', alpha=0.85)
+axes[2].set(xlabel='Volume (mL)', ylabel='Count', title='ESV Distribution')
+
+axes[3].hist(fl['EDV'], bins=50, color='#FFB347', edgecolor='#333', alpha=0.85)
+axes[3].set(xlabel='Volume (mL)', ylabel='Count', title='EDV Distribution')
 
 plt.tight_layout(); plt.show()
 print(f"HF (EF<50%): {(fl['EF']<50).sum()} | Normal: {(fl['EF']>=50).sum()}")""")
@@ -158,7 +166,8 @@ fig, axes = plt.subplots(2, 4, figsize=(16, 8))
 for i, idx in enumerate(np.linspace(0, len(frames)-1, 8).astype(int)):
     axes[i//4][i%4].imshow(frames[idx]); axes[i//4][i%4].axis('off')
     axes[i//4][i%4].set_title(f'Frame {idx}')
-fig.suptitle(f'{sample} — EF: {fl.iloc[0]["EF"]:.1f}%', fontsize=16, fontweight='bold')
+fig.suptitle(f'{sample} | EF: {fl.iloc[0]["EF"]:.1f}% | ESV: {fl.iloc[0]["ESV"]:.1f} mL | EDV: {fl.iloc[0]["EDV"]:.1f} mL',
+             fontsize=14, fontweight='bold')
 plt.tight_layout(); plt.show()""")
 
 
@@ -169,19 +178,22 @@ code("""import config
 from echolens.data.dataset import EchoDataset
 
 ds = EchoDataset(split='train', subset=5)
-video, ef, fname = ds[0]
+video, labels, fname = ds[0]
 print(f"Shape: {video.shape}")  # (3, 32, 112, 112)
-print(f"EF: {ef:.1f}% | File: {fname}")
+print(f"EF: {labels['ef']:.1f}% | ESV: {labels['esv']:.1f} mL | EDV: {labels['edv']:.1f} mL")
+print(f"File: {fname}")
 print(f"Range: [{video.min():.3f}, {video.max():.3f}]")
 assert video.shape == (3, 32, 112, 112)
-print("\\n✓ Pipeline verified!")""")
+print("\\nPipeline verified!")""")
 
 
 # ── 5. Model ──
 md("""## 3. Model Architecture
 
-**R(2+1)D-18**: Decomposes 3D convolutions into 2D spatial + 1D temporal.
-Pretrained on Kinetics-400. Dual heads: EF regression + HF classification.""")
+**Enhanced R(2+1)D-18** with:
+- **Temporal Attention**: Learns which frames (cardiac phases) matter most
+- **Multi-Output Heads**: EF (%), ESV (mL), EDV (mL) regression + HF classification
+- **MC Dropout**: Uncertainty quantification with 95% confidence intervals""")
 
 code("""from echolens.models import build_model
 import torch
@@ -193,18 +205,31 @@ x = torch.randn(2, 3, 32, 112, 112).cuda()
 model.eval()
 with torch.no_grad():
     out = model(x)
-print(f"EF: {out['ef'].shape} | HF: {out['hf'].shape}")
-print("\\n✓ Forward pass OK!")""")
+print(f"\\nOutputs:")
+print(f"  EF:  {out['ef'].shape}")
+print(f"  ESV: {out['esv'].shape}")
+print(f"  EDV: {out['edv'].shape}")
+print(f"  HF:  {out['hf'].shape}")
+print(f"  Temporal weights: {out['temporal_weights'].shape}")
+print(f"  Attention sums to 1: {out['temporal_weights'].sum(dim=1)}")
+
+# MC Dropout uncertainty test
+unc = model.predict_with_uncertainty(x, n_samples=5)
+print(f"\\nMC Dropout (5 samples):")
+print(f"  EF: {unc['ef_mean'][0].item():.1f} +/- {unc['ef_std'][0].item():.1f}%")
+print(f"  95% CI: [{unc['ef_ci_low'][0].item():.1f}, {unc['ef_ci_high'][0].item():.1f}]")
+print("\\nForward pass OK!")""")
 
 
 # ── 6. Training ──
-md("## 4. Training\n\n### 4a. Sanity Check — Overfit 10 samples")
+md("## 4. Training\\n\\n### 4a. Sanity Check — Overfit 10 samples")
 
 code("""!cd /content/byte2beat && python -m echolens.train --subset 10 --epochs 25 --batch_size 4 --lr 1e-3""")
 
 md("""### 4b. Full Training
 
-~2-3 hours on T4. Batch=4, grad_accum=8 (effective=32), AMP, CosineAnnealing, EarlyStopping.""")
+~2-3 hours on T4. Batch=4, grad_accum=8 (effective=32), AMP, CosineAnnealing, EarlyStopping.
+Multi-task loss: EF MSE + 0.01*(ESV + EDV) MSE + 0.1*HF BCE.""")
 
 code("""!cd /content/byte2beat && python -m echolens.train --model r2plus1d --epochs 30 --batch_size 4 --lr 1e-4""")
 
@@ -228,7 +253,7 @@ axes[2].set(xlabel='Epoch', ylabel='LR', title='Learning Rate'); axes[2].set_ysc
 plt.tight_layout(); plt.savefig('/content/byte2beat/outputs/plots/training_curves.png', dpi=150); plt.show()
 
 best = log.loc[log['MAE'].idxmin()]
-print(f"Best epoch {int(best['epoch'])}: MAE={best['MAE']:.2f}%, RMSE={best['RMSE']:.2f}%, R²={best['R2']:.4f}")""")
+print(f"Best epoch {int(best['epoch'])}: MAE={best['MAE']:.2f}%, RMSE={best['RMSE']:.2f}%, R2={best['R2']:.4f}")""")
 
 
 # ── 7. Evaluation ──
@@ -251,10 +276,11 @@ if os.path.exists(mp):
     for k, v in m.items(): print(f"  {k:>15s}: {v:.4f}" if isinstance(v, float) else f"  {k:>15s}: {v}")""")
 
 
-# ── 8. Grad-CAM ──
-md("""## 6. Spatiotemporal Grad-CAM
+# ── 8. Grad-CAM + Uncertainty ──
+md("""## 6. Interpretability: Grad-CAM + Temporal Attention + Uncertainty
 
-The key differentiator — showing *where* the model looks in the beating heart.""")
+The key differentiator: spatiotemporal heatmaps showing *where AND when* the model looks,
+with uncertainty quantification to show prediction reliability.""")
 
 code("""import torch, numpy as np, cv2, os, matplotlib.pyplot as plt
 import config
@@ -278,14 +304,22 @@ fig, axes = plt.subplots(3, 8, figsize=(24, 10))
 os.makedirs(config.VIDEOS_DIR, exist_ok=True)
 
 for si in range(min(3, len(ds))):
-    video_t, ef_true, fname = ds[si]
+    video_t, labels, fname = ds[si]
+    ef_true = labels['ef'].item()
     vb = video_t.unsqueeze(0).to(device)
-    with torch.no_grad(): ef_pred = model(vb)['ef'].item()
+
+    # MC Dropout uncertainty
+    unc = model.predict_with_uncertainty(vb, n_samples=20)
+    ef_pred = unc['ef_mean'].item()
+    ef_std = unc['ef_std'].item()
+    esv_pred = unc['esv_mean'].item()
+    edv_pred = unc['edv_mean'].item()
     severity = classify_severity(ef_pred)
+    tw = unc['temporal_weights'].cpu().numpy().flatten()
 
     cam = gradcam(vb.clone().requires_grad_(True), target_output='ef', output_size=(112, 112))
 
-    # Load raw for display
+    # Raw frames for display
     base = os.path.splitext(fname)[0]
     for ext in ['.mp4', '.avi']:
         vp = os.path.join(str(config.DATA_DIR), 'Videos', base + ext)
@@ -303,17 +337,29 @@ for si in range(min(3, len(ds))):
         bl = blend_heatmap_on_frame(disp[fi], cam[fi])
         axes[si][i].imshow(bl); axes[si][i].axis('off')
         if i == 0:
-            axes[si][i].set_ylabel(f'True:{ef_true:.0f}%\\nPred:{ef_pred:.0f}%\\n{severity}',
-                fontsize=11, fontweight='bold', rotation=0, labelpad=70)
+            axes[si][i].set_ylabel(f'True:{ef_true:.0f}%\\nPred:{ef_pred:.0f}%+/-{ef_std:.1f}\\n{severity}',
+                fontsize=10, fontweight='bold', rotation=0, labelpad=80)
 
     generate_overlay_video(disp, cam, ef_pred, str(config.VIDEOS_DIR / f'{base}_overlay.mp4'))
     regions = analyze_regions(cam)
     expl = generate_explanation(regions, ef_pred)
-    print(f"{fname} | True:{ef_true:.1f}% Pred:{ef_pred:.1f}% {severity}")
-    print(f"  {expl[:150]}...")
+    print(f"{fname} | True:{ef_true:.1f}% Pred:{ef_pred:.1f}+/-{ef_std:.1f}% | ESV:{esv_pred:.0f}mL EDV:{edv_pred:.0f}mL | {severity}")
+    print(f"  Peak temporal attention at frame {np.argmax(tw)}")
 
-plt.suptitle('Spatiotemporal Grad-CAM', fontsize=18, fontweight='bold')
+plt.suptitle('Spatiotemporal Grad-CAM with Uncertainty', fontsize=18, fontweight='bold')
 plt.tight_layout(); plt.savefig('/content/byte2beat/outputs/plots/gradcam_grid.png', dpi=150); plt.show()""")
+
+md("### Temporal Attention Visualization")
+
+code("""# Show temporal attention weights for the last sample
+fig, ax = plt.subplots(figsize=(12, 4))
+ax.fill_between(range(len(tw)), tw, alpha=0.3, color='#FF6B35')
+ax.plot(range(len(tw)), tw, color='#FF6B35', lw=2)
+ax.axvline(np.argmax(tw), color='#FF3D71', linestyle='--', lw=2, label=f'Peak frame {np.argmax(tw)}')
+ax.set(xlabel='Frame Index', ylabel='Attention Weight', title='Temporal Attention: Cardiac Phase Importance')
+ax.legend(); ax.grid(alpha=0.3)
+plt.tight_layout(); plt.savefig('/content/byte2beat/outputs/plots/temporal_attention.png', dpi=150); plt.show()
+print("Peaks correspond to end-systole/end-diastole — the cardiac phases most relevant for EF prediction.")""")
 
 md("### Regional Wall Motion Analysis")
 
@@ -326,11 +372,11 @@ ax.set(xlabel='Grad-CAM Intensity', title='Regional Wall Motion Analysis', xlim=
 for bar, val in zip(bars, region_intensities):
     ax.text(val + 0.02, bar.get_y() + bar.get_height()/2, f'{val:.3f}', va='center', fontsize=11)
 plt.tight_layout(); plt.savefig('/content/byte2beat/outputs/plots/region_analysis.png', dpi=150); plt.show()
-print(f"\\n🩺 {expl}")""")
+print(f"\\n{expl}")""")
 
 
 # ── 9. Save ──
-md("## 7. Save Model to Google Drive")
+md("## 7. Save Model & Artifacts to Google Drive")
 
 code("""from google.colab import drive
 import shutil, os
@@ -345,13 +391,13 @@ for src, name in [
 ]:
     if os.path.exists(src):
         shutil.copy2(src, os.path.join(save_dir, name))
-        print(f"✓ Saved {name}")
+        print(f"Saved {name}")
 
 plots_dst = os.path.join(save_dir, 'plots')
 os.makedirs(plots_dst, exist_ok=True)
 for f in os.listdir(str(config.PLOTS_DIR)):
     shutil.copy2(os.path.join(str(config.PLOTS_DIR), f), os.path.join(plots_dst, f))
-print(f"✓ All plots saved to {plots_dst}")""")
+print(f"All plots saved to {plots_dst}")""")
 
 
 # ── 10. Summary ──
@@ -359,18 +405,25 @@ md("""## 8. Summary
 
 | Component | Details |
 |-----------|---------|
-| Model | R(2+1)D-18 (Kinetics-400 pretrained) |
-| Input | 32 frames × 112×112 × 3ch |
-| Heads | EF Regression + HF Classification |
-| Interpretability | Spatiotemporal Grad-CAM |
+| Model | Enhanced R(2+1)D-18 with Temporal Attention |
+| Input | 32 frames x 112x112 x 3ch |
+| Multi-Output | EF (%), ESV (mL), EDV (mL) + HF Classification |
+| Uncertainty | MC Dropout (20 samples, 95% CI) |
+| Interpretability | Spatiotemporal Grad-CAM + Region Analysis |
 | Dashboard | Streamlit (`streamlit run app.py`) |
 
+### What Makes EchoLens Different
+1. **Temporal Attention**: Learns which cardiac phases matter (not just naive avg pooling)
+2. **Multi-Output**: Predicts all 3 cardiac metrics, not just EF
+3. **Uncertainty**: Clinically-actionable confidence intervals
+4. **Interpretability**: Spatiotemporal heatmaps on beating heart video
+
 ### References
-- Ouyang et al. (2020). *Nature*, 580, 252-256.
+- Ouyang et al. (2020). Video-based AI for cardiac function. *Nature*, 580, 252-256.
 - EchoNet-Dynamic: https://echonet.github.io/dynamic/
 
 ---
-*EchoLens — Byte 2 Beat Hackathon 2026 | ⚠️ Research only, not a medical device.*""")
+*EchoLens | Byte 2 Beat Hackathon 2026 | Research only, not a medical device.*""")
 
 
 # ── Write ──

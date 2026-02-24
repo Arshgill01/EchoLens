@@ -1,13 +1,12 @@
 """
-EchoLens — Single-Video Inference Pipeline
-============================================
-Loads a trained model and performs end-to-end inference on a single video:
-1. Load & preprocess video
-2. Run model forward pass → EF prediction
-3. Generate Grad-CAM heatmap
-4. Create overlay video
-5. Analyze anatomical regions
-6. Generate clinical explanation
+EchoLens — Enhanced Single-Video Inference Pipeline
+=====================================================
+End-to-end inference with:
+  1. Multi-output predictions (EF, ESV, EDV)
+  2. MC Dropout uncertainty quantification (95% CI)
+  3. Temporal attention visualization (cardiac phase importance)
+  4. Spatiotemporal Grad-CAM
+  5. Regional analysis + clinical explanation
 
 Used by both the Streamlit dashboard and CLI.
 """
@@ -18,7 +17,7 @@ import cv2
 import numpy as np
 import torch
 from pathlib import Path
-from typing import Dict, Optional, Tuple
+from typing import Dict, Optional
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
@@ -40,12 +39,11 @@ from echolens.interpretability.region_analysis import (
 
 class EchoLensInference:
     """
-    End-to-end inference pipeline for a single echocardiogram video.
+    End-to-end inference pipeline with uncertainty quantification.
 
     Usage:
         pipeline = EchoLensInference("outputs/checkpoints/best_model.pt")
         result = pipeline.run("path/to/echo.avi")
-        # result contains: ef, severity, overlay_path, explanation, regions
     """
 
     def __init__(
@@ -55,7 +53,6 @@ class EchoLensInference:
     ):
         self.device = device or config.DEVICE
 
-        # Load model
         if not os.path.exists(checkpoint_path):
             raise FileNotFoundError(f"Checkpoint not found: {checkpoint_path}")
 
@@ -66,7 +63,7 @@ class EchoLensInference:
         self.model.load_state_dict(ckpt["model_state_dict"])
         self.model.eval()
 
-        # Set up Grad-CAM
+        # Grad-CAM
         target_layer = self.model.get_gradcam_target_layer()
         self.gradcam = VideoGradCAM(self.model, target_layer)
 
@@ -100,63 +97,98 @@ class EchoLensInference:
         video_path: str,
         output_dir: str = str(config.VIDEOS_DIR),
         generate_video: bool = True,
+        mc_samples: int = 20,
     ) -> Dict:
         """
-        Run full inference pipeline on a single video.
-
-        Args:
-            video_path: Path to input .avi or .mp4 file
-            output_dir: Directory to save output videos
-            generate_video: Whether to generate overlay videos
+        Run full inference with uncertainty quantification.
 
         Returns:
             Dict with:
-                ef:           Predicted EF (float)
-                severity:     Clinical severity string
-                explanation:  Natural language interpretation
-                regions:      Regional analysis dict
-                region_names: List of region names for charting
-                region_intensities: List of intensities for charting
-                overlay_path: Path to overlay video (if generated)
-                side_by_side_path: Path to side-by-side video (if generated)
+                ef, ef_std, ef_ci_low, ef_ci_high
+                esv, esv_std, edv, edv_std
+                hf_probability, hf_std
+                severity, explanation
+                temporal_weights (frame importance)
+                regions, region_names, region_intensities
+                cam, display_frames
+                overlay_path, side_by_side_path (if generated)
         """
         # 1. Load raw video
         raw_frames = self.load_video_raw(video_path)
 
-        # 2. Preprocess for model
-        video_tensor = self.transform(raw_frames.copy())  # (C, T, H, W)
-        video_batch = video_tensor.unsqueeze(0).to(self.device)  # (1, C, T, H, W)
+        # 2. Preprocess
+        video_tensor = self.transform(raw_frames.copy())
+        video_batch = video_tensor.unsqueeze(0).to(self.device)
 
-        # 3. Model prediction
-        with torch.no_grad():
-            output = self.model(video_batch)
-        ef_value = output["ef"].item()
+        # 3. MC Dropout uncertainty estimation
+        if hasattr(self.model, "predict_with_uncertainty"):
+            unc = self.model.predict_with_uncertainty(video_batch, n_samples=mc_samples)
+            ef_value = unc["ef_mean"].item()
+            ef_std = unc["ef_std"].item()
+            ef_ci_low = unc["ef_ci_low"].item()
+            ef_ci_high = unc["ef_ci_high"].item()
+            esv_value = unc["esv_mean"].item()
+            esv_std = unc["esv_std"].item()
+            edv_value = unc["edv_mean"].item()
+            edv_std = unc["edv_std"].item()
+            hf_prob = unc.get("hf_prob_mean", torch.tensor(0.0)).item()
+            hf_std = unc.get("hf_prob_std", torch.tensor(0.0)).item()
+            temporal_weights = unc["temporal_weights"].cpu().numpy().flatten()
+        else:
+            # Fallback for models without MC Dropout
+            with torch.no_grad():
+                output = self.model(video_batch)
+            ef_value = output["ef"].item()
+            ef_std = 0.0
+            ef_ci_low = ef_value
+            ef_ci_high = ef_value
+            esv_value = output.get("esv", torch.tensor(0.0)).item()
+            esv_std = 0.0
+            edv_value = output.get("edv", torch.tensor(0.0)).item()
+            edv_std = 0.0
+            hf_prob = torch.sigmoid(output.get("hf", torch.tensor(0.0))).item()
+            hf_std = 0.0
+            temporal_weights = output.get("temporal_weights", torch.zeros(4)).cpu().numpy().flatten()
+
         severity = classify_severity(ef_value)
 
         # 4. Grad-CAM
+        self.model.eval()
         cam = self.gradcam(
             video_batch.clone().requires_grad_(True),
             target_output="ef",
             output_size=(config.FRAME_SIZE, config.FRAME_SIZE),
-        )  # (T, H, W)
+        )
 
         # 5. Region analysis
         regions = analyze_regions(cam)
         explanation = generate_explanation(regions, ef_value)
         region_names, region_intensities = get_region_chart_data(regions)
 
-        # 6. Prepare display frames (subsampled, resized to match CAM)
+        # 6. Prepare display frames
         from echolens.data.transforms import TemporalSubsample, SpatialResize
-        subsampler = TemporalSubsample(config.NUM_FRAMES)
-        resizer = SpatialResize(config.FRAME_SIZE)
-        display_frames = subsampler(raw_frames)
-        display_frames = resizer(display_frames)
+        display_frames = SpatialResize(config.FRAME_SIZE)(
+            TemporalSubsample(config.NUM_FRAMES)(raw_frames)
+        )
         display_frames_uint8 = (display_frames * 255).astype(np.uint8)
 
         result = {
+            # Multi-output predictions
             "ef": ef_value,
+            "ef_std": ef_std,
+            "ef_ci_low": ef_ci_low,
+            "ef_ci_high": ef_ci_high,
+            "esv": esv_value,
+            "esv_std": esv_std,
+            "edv": edv_value,
+            "edv_std": edv_std,
+            "hf_probability": hf_prob,
+            "hf_std": hf_std,
+            # Clinical
             "severity": severity,
             "explanation": explanation,
+            # Interpretability
+            "temporal_weights": temporal_weights,
             "regions": regions,
             "region_names": region_names,
             "region_intensities": region_intensities,
@@ -188,16 +220,18 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("video", help="Path to echocardiogram video")
     parser.add_argument("--checkpoint", default=str(config.CHECKPOINT_DIR / "best_model.pt"))
+    parser.add_argument("--mc_samples", type=int, default=20)
     args = parser.parse_args()
 
     pipeline = EchoLensInference(args.checkpoint)
-    result = pipeline.run(args.video)
+    result = pipeline.run(args.video, mc_samples=args.mc_samples)
 
-    print(f"\nEjection Fraction: {result['ef']:.1f}%")
-    print(f"Severity: {result['severity']}")
-    print(f"\nExplanation: {result['explanation']}")
-    print(f"\nRegional Analysis:")
-    for name, intensity in zip(result['region_names'], result['region_intensities']):
-        print(f"  {name}: {intensity:.3f}")
-    if "overlay_path" in result:
-        print(f"\nOverlay video: {result['overlay_path']}")
+    print(f"\n{'='*50}")
+    print(f"  Ejection Fraction: {result['ef']:.1f}% +/- {result['ef_std']:.1f}%")
+    print(f"  95% CI: [{result['ef_ci_low']:.1f}%, {result['ef_ci_high']:.1f}%]")
+    print(f"  ESV: {result['esv']:.1f} +/- {result['esv_std']:.1f} mL")
+    print(f"  EDV: {result['edv']:.1f} +/- {result['edv_std']:.1f} mL")
+    print(f"  HF Probability: {result['hf_probability']:.1%} +/- {result['hf_std']:.1%}")
+    print(f"  Severity: {result['severity']}")
+    print(f"\n  {result['explanation']}")
+    print(f"{'='*50}")
